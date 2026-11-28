@@ -58,7 +58,7 @@ pub struct TerminalView {
     window_active: bool,
     _activation_sub: Option<Subscription>,
     cursor_visible: bool,
-    cell_metrics_measured: bool,
+    metrics_scale: Option<f32>,
     /// The left button is held after starting a selection (drag extends it).
     is_selecting: bool,
     /// Button (xterm code) reported as pressed to the program, if any.
@@ -229,7 +229,7 @@ impl TerminalView {
             window_active: window.is_window_active(),
             _activation_sub: None,
             cursor_visible: true,
-            cell_metrics_measured: false,
+            metrics_scale: None,
             is_selecting: false,
             mouse_button_down: None,
             last_mouse_cell: None,
@@ -393,7 +393,8 @@ impl TerminalView {
     }
 
     fn update_cell_metrics(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        if self.cell_metrics_measured {
+        let scale = window.scale_factor();
+        if self.metrics_scale == Some(scale) {
             return;
         }
 
@@ -419,13 +420,14 @@ impl TerminalView {
                 let measured_height = ascent + descent;
 
                 if measured_width > 0.0 {
-                    self.cell_width = measured_width;
+                    self.cell_width = (measured_width * scale).round().max(1.0) / scale;
                 }
                 if measured_height > 0.0 {
-                    self.cell_height = measured_height * self.settings.line_height;
+                    let height = measured_height * self.settings.line_height;
+                    self.cell_height = (height * scale).round().max(1.0) / scale;
                 }
 
-                self.cell_metrics_measured = true;
+                self.metrics_scale = Some(scale);
             }
         }
     }
@@ -523,7 +525,7 @@ impl TerminalView {
     fn refresh_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (min, max) = (FONT_SIZE_RANGE.0 as f32, FONT_SIZE_RANGE.1 as f32);
         self.font_size = (self.settings.font_size + self.zoom).clamp(min, max);
-        self.cell_metrics_measured = false;
+        self.metrics_scale = None;
         self.update_cell_metrics(window, cx);
         if let Some(bounds) = self.last_bounds {
             self.update_dimensions(bounds, cx);
