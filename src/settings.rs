@@ -1,4 +1,5 @@
 use crate::colors::{palette_for, rgba_hex};
+use crate::custom_themes::{self, CustomRef};
 use crate::i18n::tr;
 use crate::terminal::DEFAULT_FONT_SIZE;
 use crate::theme::ThemeChoice;
@@ -18,7 +19,7 @@ use gpui_kit::{
     TextSystem, Window,
 };
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::OnceLock};
 
 pub const DEFAULT_FONT_FAMILY: &str = "Adwaita Mono";
 /// GPUI's name for the desktop's interface font.
@@ -368,6 +369,46 @@ const DECORATIONS: Choices<DecorationsSetting> = &[
         Label::Key("choice.client_decorations"),
     ),
 ];
+
+fn dark_theme_choices() -> Choices<ThemeChoice> {
+    static CHOICES: OnceLock<Vec<(ThemeChoice, &'static str, Label)>> = OnceLock::new();
+    CHOICES.get_or_init(|| with_custom_themes(DARK_THEMES, true))
+}
+
+fn light_theme_choices() -> Choices<ThemeChoice> {
+    static CHOICES: OnceLock<Vec<(ThemeChoice, &'static str, Label)>> = OnceLock::new();
+    CHOICES.get_or_init(|| with_custom_themes(LIGHT_THEMES, false))
+}
+
+fn with_custom_themes(
+    builtin: Choices<ThemeChoice>,
+    dark: bool,
+) -> Vec<(ThemeChoice, &'static str, Label)> {
+    let custom = custom_themes::all()
+        .iter()
+        .filter(|theme| theme.dark == dark)
+        .filter(|theme| {
+            let taken = DARK_THEMES
+                .iter()
+                .chain(LIGHT_THEMES)
+                .any(|(_, key, _)| *key == theme.name);
+            if taken {
+                eprintln!(
+                    "zzy: theme {} has a built-in theme's name, rename it",
+                    theme.name
+                );
+            }
+            !taken
+        })
+        .map(|theme| {
+            (
+                ThemeChoice::Custom(CustomRef(theme)),
+                theme.name.as_str(),
+                Label::Name(theme.name.as_str()),
+            )
+        });
+    builtin.iter().copied().chain(custom).collect()
+}
 
 const APPEARANCES: Choices<Appearance> = &[
     (
@@ -1104,7 +1145,7 @@ impl Render for SettingsView {
                             .title(tr("settings.dark_theme"))
                             .item(theme_cards(
                                 &view,
-                                DARK_THEMES,
+                                dark_theme_choices(),
                                 |s| s.dark_theme,
                                 |s, v| s.dark_theme = v,
                             )),
@@ -1114,7 +1155,7 @@ impl Render for SettingsView {
                             .title(tr("settings.light_theme"))
                             .item(theme_cards(
                                 &view,
-                                LIGHT_THEMES,
+                                light_theme_choices(),
                                 |s| s.light_theme,
                                 |s, v| s.light_theme = v,
                             )),

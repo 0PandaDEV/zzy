@@ -3,6 +3,7 @@
 
 mod colors;
 mod config;
+mod custom_themes;
 mod i18n;
 mod settings;
 mod tab_bar;
@@ -547,6 +548,7 @@ fn apply_app_theme(choice: ThemeChoice, settings: &AppSettings, cx: &mut App) {
         theme.title_bar_border = border;
         theme.window_border = border;
         theme.table_row_border = border;
+        theme.selection = fg.opacity(0.25);
         theme.mono_font_family = settings::DEFAULT_FONT_FAMILY.into();
         // gpui-kit sizes its controls in rems of `font_size`: it scales them too.
         theme.font_family = settings.ui_font_family.clone();

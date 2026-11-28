@@ -60,6 +60,10 @@ fn settings_path() -> Option<PathBuf> {
     Some(app_dir("XDG_CONFIG_HOME", ".config")?.join("settings.toml"))
 }
 
+pub fn themes_dir() -> Option<PathBuf> {
+    Some(app_dir("XDG_CONFIG_HOME", ".config")?.join("themes"))
+}
+
 fn window_state_path() -> Option<PathBuf> {
     Some(app_dir("XDG_STATE_HOME", ".local/state")?.join("window.toml"))
 }
