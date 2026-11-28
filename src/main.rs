@@ -209,7 +209,8 @@ impl Zzy {
             || settings.background_opacity != self.settings.background_opacity
             || settings.ui_font_family != self.settings.ui_font_family
             || settings.ui_font_size != self.settings.ui_font_size
-            || settings.window_radius != self.settings.window_radius;
+            || settings.window_radius != self.settings.window_radius
+            || settings.zen_mode != self.settings.zen_mode;
         if theme_changed {
             apply_app_theme(settings.theme(self.system_dark), &settings, cx);
         }
@@ -378,7 +379,12 @@ impl Render for Zzy {
         // The window background (painted once by Root) shows through
         // the title bar, tabs and terminal so translucency is uniform.
         let title_bar = TitleBar::new().bg(transparent_black());
-        let header = if in_title_bar {
+        let header = if self.settings.zen_mode {
+            let show_tabs = self.tabs.len() > 1;
+            v_flex()
+                .w_full()
+                .when(show_tabs, |this| this.child(self.render_tab_bar(None, cx)))
+        } else if in_title_bar {
             // The tabs' own line (with its gap under the active tab) replaces the
             // title bar's border, spanning the whole bar: its edges are recorded
             // here during prepaint, before the line paints.
@@ -543,7 +549,11 @@ fn apply_app_theme(choice: ThemeChoice, settings: &AppSettings, cx: &mut App) {
         theme.font_family = settings.ui_font_family.clone();
         theme.font_size = px(settings.ui_font_size);
         // Rounds the window's free corners (gpui-kit squares tiled ones).
-        theme.window_radius = px(settings.window_radius);
+        theme.window_radius = px(if settings.zen_mode {
+            0.0
+        } else {
+            settings.window_radius
+        });
     });
 }
 
@@ -590,6 +600,9 @@ fn edge_frames(window: &Window) -> Edges<EdgeFrame> {
 /// that every edge shows `border_width` in all: the rest of it inside
 /// gpui-kit's 1px line, or all of it on bare edges when asked to.
 fn border_widths(settings: &AppSettings, window: &Window) -> Edges<Pixels> {
+    if settings.zen_mode {
+        return Edges::all(px(0.));
+    }
     let frames = edge_frames(window);
     let width = |frame| px(border_width(settings, frame));
     Edges {

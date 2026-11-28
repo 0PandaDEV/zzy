@@ -85,6 +85,7 @@ pub struct AppSettings {
     /// Zed's terminal, which also spares colors a program picked exactly (true
     /// color, 256-color 16..) and box-drawing/Powerline characters; not yet here.
     pub minimum_contrast: f32,
+    pub zen_mode: bool,
 }
 
 impl Default for AppSettings {
@@ -119,6 +120,7 @@ impl Default for AppSettings {
             border_width: 1.0,
             window_radius: 0.0,
             minimum_contrast: 45.0,
+            zen_mode: false,
         }
     }
 }
@@ -1029,6 +1031,7 @@ impl Render for SettingsView {
             |s| s.tabs_in_title_bar,
             |s, v| s.tabs_in_title_bar = v,
         );
+        let zen_mode = switch(&view, |s| s.zen_mode, |s, v| s.zen_mode = v);
         let command = text(&view, |s| s.command.clone(), |s, v| s.command = v);
         let login_shell = switch(&view, |s| s.login_shell, |s, v| s.login_shell = v);
         let scrollback = number(
@@ -1110,6 +1113,7 @@ impl Render for SettingsView {
                         SettingGroup::new()
                             .title(tr("settings.group.layout"))
                             .items(vec![
+                                SettingItem::new(tr("settings.zen_mode"), zen_mode),
                                 SettingItem::new(tr("settings.padding"), padding),
                                 SettingItem::new(tr("settings.line_height"), line_height),
                                 SettingItem::new(

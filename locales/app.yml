@@ -223,3 +223,6 @@ menu.copy_link:
 link.open_hint:
   en: "%{key}+click to open"
   ja: "%{key}+クリックで開く"
+settings.zen_mode:
+  en: Zen Mode
+  ja: 禅モード
