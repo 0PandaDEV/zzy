@@ -1,4 +1,5 @@
 mod context;
+mod glyphs;
 mod hyperlink;
 mod input;
 mod mouse;
@@ -92,6 +93,14 @@ struct CellRender {
     is_cursor: bool,
     /// The cell attributes that change how text is drawn (`TEXT_STYLE`).
     style: alacritty_terminal::term::cell::Flags,
+    kind: RunKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunKind {
+    Text,
+    Single,
+    Builtin,
 }
 
 #[derive(Clone)]

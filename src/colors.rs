@@ -134,7 +134,8 @@ impl Palette {
             return (bg, bg);
         }
         // Dim text is meant to be faint.
-        if self.min_contrast > 0.0 && !cell.flags.contains(Flags::DIM) {
+        let graphic = matches!(cell.c, '\u{2500}'..='\u{25a0}' | '\u{e0b0}'..='\u{e0d7}');
+        if self.min_contrast > 0.0 && !graphic && !cell.flags.contains(Flags::DIM) {
             fg = *self
                 .contrast_cache
                 .borrow_mut()

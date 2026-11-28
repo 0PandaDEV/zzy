@@ -1,8 +1,9 @@
 use super::hyperlink::openable_url;
 use super::{
-    input::selection_columns, viewport_start, BufferSnapshot, TerminalEventProxy, TerminalView,
+    glyphs, input::selection_columns, viewport_start, BufferSnapshot, RunKind, TerminalEventProxy,
+    TerminalView,
 };
-use crate::colors::{palette_for, Palette};
+use crate::colors::{palette_for, theme_selection, Palette};
 use crate::keybinds::{self, Action};
 use crate::settings::ScrollbarVisibility;
 use crate::theme::ThemeChoice;
@@ -21,8 +22,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, relative, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    Keystroke, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    canvas, div, fill, font, point, px, relative, size, Bounds, Context, Entity,
+    FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle,
+    Window,
 };
 
 pub const DEFAULT_COLS: usize = 80;
@@ -30,6 +34,9 @@ pub const DEFAULT_ROWS: usize = 24;
 pub const DEFAULT_CELL_WIDTH: f32 = 8.0;
 pub const DEFAULT_CELL_HEIGHT: f32 = 24.0;
 pub const DEFAULT_FONT_SIZE: f32 = 15.0;
+
+const FIRST_UNGROUPED: char = '\u{0500}';
+const CONTEXTUAL_SCRIPTS: std::ops::RangeInclusive<char> = '\u{0590}'..='\u{0dff}';
 
 /// Cell attributes drawn as text styles; the others only affect colors.
 const TEXT_STYLE: Flags = Flags::BOLD
@@ -87,10 +94,21 @@ impl TerminalView {
                     });
                 }
 
+                let kind = if glyphs::is_builtin(cell.c) {
+                    RunKind::Builtin
+                } else if wide
+                    || (cell.c >= FIRST_UNGROUPED && !CONTEXTUAL_SCRIPTS.contains(&cell.c))
+                {
+                    RunKind::Single
+                } else {
+                    RunKind::Text
+                };
+
                 // Extend the current run when the style matches; wide characters
                 // always get a run of their own, exactly two cells wide.
                 let extends = runs.last().is_some_and(|run| {
-                    !wide
+                    kind != RunKind::Single
+                        && run.kind == kind
                         && run.cells == run.text.chars().count()
                         && run.fg == fg
                         && run.bg == bg
@@ -106,6 +124,7 @@ impl TerminalView {
                         bg,
                         is_cursor,
                         style,
+                        kind,
                     });
                 }
                 let run = runs.last_mut().expect("a run was just ensured");
@@ -172,6 +191,9 @@ impl Render for TerminalView {
         let cursor_position = buffer.cursor_position.filter(|_| self.cursor_visible);
         let cell_height = self.cell_height;
         let view = cx.entity();
+        let (selection_background, selection_text) = theme_selection(self.theme);
+        let selection_background = Hsla::from(selection_background);
+        let selection_text = selection_text.map(Hsla::from);
 
         let mut lines_view = v_flex()
             .id("terminal-lines")
@@ -187,67 +209,135 @@ impl Render for TerminalView {
                 .w_full()
                 .h(px(cell_height));
 
-            // Painted first so it sits behind the text. Cells using the default
-            // background don't paint one (the container already does), so the
-            // highlight shows through them.
             // Selections are in alacritty grid lines (negative = scrollback).
             let grid_line = Line(line as i32 - history as i32);
-            if let Some((left, width)) = selection.as_ref().and_then(|range| {
-                selection_columns(range, grid_line, buffer.columns).map(|(start, end)| {
-                    (
-                        start as f32 * self.cell_width,
-                        (end - start + 1) as f32 * self.cell_width,
-                    )
+            let selected = selection
+                .as_ref()
+                .and_then(|range| selection_columns(range, grid_line, buffer.columns));
+            let selected_text = |column: usize| {
+                selection_text.filter(|_| {
+                    selected.is_some_and(|(start, end)| (start..=end).contains(&column))
                 })
-            }) {
-                line_row = line_row.child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top_0()
-                        .h(px(cell_height))
-                        .w(px(width))
-                        .bg(cx.theme().selection),
-                );
-            }
+            };
+            let mut cursor_background = None;
 
             // Each run is placed at its column with its exact width, so the text
             // stays on the cell grid that selection, cursor and mouse use.
-            line_row = line_row.children(segments.into_iter().map(|seg| {
-                let (fg, bg) = if seg.is_cursor && block_cursor && self.cursor_visible {
+            let mut row = RowPaint::default();
+            let room_after: Vec<bool> = (0..segments.len())
+                .map(|i| {
+                    segments
+                        .get(i + 1)
+                        .is_none_or(|next| next.text.starts_with(' '))
+                })
+                .collect();
+            for (seg, room) in segments.into_iter().zip(room_after) {
+                let under_block_cursor = seg.is_cursor && block_cursor && self.cursor_visible;
+                let (fg, bg) = if under_block_cursor {
                     (palette.cursor_color(), palette.cursor_bg())
                 } else {
                     (seg.fg, seg.bg)
                 };
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(seg.column as f32 * self.cell_width))
-                    .w(px(seg.cells as f32 * self.cell_width))
-                    .h(px(cell_height))
-                    .when(
-                        seg.style.contains(Flags::BOLD) && self.settings.bold_text.bold_font(),
-                        |this| this.font_weight(FontWeight::BOLD),
-                    )
-                    .when(seg.style.contains(Flags::ITALIC), |this| this.italic())
-                    .when(seg.style.intersects(Flags::ALL_UNDERLINES), |this| {
-                        this.underline()
-                    })
-                    .when(seg.style.contains(Flags::STRIKEOUT), |this| {
-                        this.line_through()
-                    })
-                    .text_color(fg)
-                    .when(bg != palette.default_bg, |this| this.bg(bg))
-                    .child(seg.text)
-            }));
+                let color = Hsla::from(fg);
+                if bg != palette.default_bg {
+                    let background = (seg.column, seg.cells, Hsla::from(bg));
+                    row.backgrounds.push(background);
+                    if under_block_cursor {
+                        cursor_background = Some(background);
+                    }
+                }
+                let selected_text =
+                    |column: usize| selected_text(column).filter(|_| !under_block_cursor);
+                let mut text = seg.text;
+                if seg.kind == RunKind::Builtin {
+                    row.builtins.extend(text.chars().enumerate().map(|(i, c)| {
+                        let column = seg.column + i;
+                        (column, c, selected_text(column).unwrap_or(color))
+                    }));
+                    text = " ".repeat(seg.cells);
+                }
+                let decorated = seg
+                    .style
+                    .intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+                if !decorated && text.chars().all(|c| c == ' ') {
+                    continue;
+                }
+                let font_size = (seg.kind == RunKind::Single && !room)
+                    .then(|| self.fitting_font_size(&text, seg.cells, window))
+                    .flatten()
+                    .unwrap_or(self.font_size);
+                let mut run_font = font(self.settings.font_family.clone());
+                run_font.features = FontFeatures::disable_ligatures();
+                if seg.style.contains(Flags::BOLD) && self.settings.bold_text.bold_font() {
+                    run_font.weight = FontWeight::BOLD;
+                }
+                if seg.style.contains(Flags::ITALIC) {
+                    run_font.style = FontStyle::Italic;
+                }
+                let run = TextRun {
+                    len: text.len(),
+                    font: run_font,
+                    color,
+                    background_color: None,
+                    underline: seg.style.intersects(Flags::ALL_UNDERLINES).then(|| {
+                        UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(color),
+                            wavy: seg.style.contains(Flags::UNDERCURL),
+                        }
+                    }),
+                    strikethrough: seg.style.contains(Flags::STRIKEOUT).then(|| {
+                        StrikethroughStyle {
+                            thickness: px(1.),
+                            color: Some(color),
+                        }
+                    }),
+                };
+                let per_cell = seg.kind != RunKind::Single
+                    && !text.chars().any(|c| CONTEXTUAL_SCRIPTS.contains(&c));
+                let pieces = if per_cell {
+                    cell_clusters(&text, seg.cells)
+                } else {
+                    vec![text.as_str()]
+                };
+                for (offset, piece) in pieces.into_iter().enumerate() {
+                    if !decorated && piece == " " {
+                        continue;
+                    }
+                    let mut run = TextRun {
+                        len: piece.len(),
+                        ..run.clone()
+                    };
+                    if let Some(color) = selected_text(seg.column + offset) {
+                        run.color = color;
+                        if let Some(underline) = run.underline.as_mut() {
+                            underline.color = Some(color);
+                        }
+                        if let Some(strikethrough) = run.strikethrough.as_mut() {
+                            strikethrough.color = Some(color);
+                        }
+                    }
+                    let piece = SharedString::from(piece.to_string());
+                    row.texts.push((seg.column + offset, piece, font_size, run));
+                }
+            }
+            if let Some((start, end)) = selected {
+                row.backgrounds
+                    .push((start, end - start + 1, selection_background));
+                row.backgrounds.extend(cursor_background);
+            }
+            line_row = line_row.child(row.into_element(self.cell_width, cell_height));
 
             // Thin cursors are drawn on top of the glyphs.
             if let Some(pos) = cursor_position.filter(|pos| pos.line == line) {
                 let left = pos.column as f32 * self.cell_width;
                 let bar = match cursor_shape {
-                    ansi::CursorShape::Beam => {
-                        Some((left, 0.0, (self.cell_width * 0.15).max(2.0), cell_height))
-                    }
+                    ansi::CursorShape::Beam => Some((
+                        left,
+                        0.0,
+                        (self.cell_width * 0.12).round().max(1.0),
+                        cell_height,
+                    )),
                     ansi::CursorShape::Underline => {
                         let height = (cell_height * 0.15).clamp(1.0, 3.0);
                         Some((left, cell_height - height, self.cell_width, height))
@@ -442,6 +532,24 @@ fn menu_entry(
 }
 
 impl TerminalView {
+    fn fitting_font_size(&self, text: &str, cells: usize, window: &Window) -> Option<f32> {
+        let text = SharedString::from(text.to_string());
+        let run = TextRun {
+            len: text.len(),
+            font: font(self.settings.font_family.clone()),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(text, px(self.font_size), &[run], None);
+        let width = f32::from(line.width);
+        let available = cells as f32 * self.cell_width;
+        (width > available * 1.05).then_some(self.font_size * available / width)
+    }
+
     /// Where the link under the pointer leads, at the bottom of the terminal
     /// like a browser's status bar, with how to open it. It moves to the
     /// right when the pointer is near the bottom left, so it never covers
@@ -538,6 +646,12 @@ mod tests {
     use alacritty_terminal::{term::Config, vte::ansi};
     use futures::channel::mpsc;
     use std::time::Instant;
+
+    #[test]
+    fn splits_runs_into_cells() {
+        assert_eq!(cell_clusters("abc", 3), ["a", "b", "c"]);
+        assert_eq!(cell_clusters("abe\u{301}", 3), ["a", "b", "e\u{301}"]);
+    }
 
     #[test]
     fn renders_tabs_as_spaces() {
