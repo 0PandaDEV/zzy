@@ -1,6 +1,7 @@
 use crate::colors::{palette_for, rgba_hex};
 use crate::custom_themes::{self, CustomRef};
 use crate::i18n::tr;
+use crate::keybinds::{self, Keybinds};
 use crate::terminal::DEFAULT_FONT_SIZE;
 use crate::theme::ThemeChoice;
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -88,6 +89,7 @@ pub struct AppSettings {
     pub minimum_contrast: f32,
     pub zen_mode: bool,
     pub window_decorations: DecorationsSetting,
+    pub keybinds: Keybinds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +133,7 @@ impl Default for AppSettings {
             minimum_contrast: 45.0,
             zen_mode: false,
             window_decorations: DecorationsSetting::Auto,
+            keybinds: Keybinds::new(),
         }
     }
 }
@@ -152,6 +155,7 @@ impl AppSettings {
 
     /// Clamp values (e.g. from a hand-edited file) to what the UI allows.
     pub fn sanitized(mut self) -> Self {
+        keybinds::warn_invalid(&self.keybinds);
         let clamp =
             |v: f64, (min, max): (f64, f64)| if v.is_nan() { min } else { v.clamp(min, max) };
         self.font_size = clamp(self.font_size as f64, FONT_SIZE_RANGE) as f32;

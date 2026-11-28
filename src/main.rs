@@ -5,6 +5,7 @@ mod colors;
 mod config;
 mod custom_themes;
 mod i18n;
+mod keybinds;
 mod settings;
 mod tab_bar;
 mod terminal;
@@ -17,6 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use keybinds::Action;
 use settings::{AppSettings, DecorationsSetting, NewTabDirectory, SettingsView};
 use terminal::{TerminalBell, TerminalExited, TerminalView};
 use theme::ThemeChoice;
@@ -89,27 +91,24 @@ impl Zzy {
 
         let view = cx.entity().downgrade();
         zzy.keystroke_sub = Some(cx.intercept_keystrokes(move |event, window, cx| {
-            let modifiers = &event.keystroke.modifiers;
-            let key = &event.keystroke.key;
-
-            if key.eq_ignore_ascii_case("f11")
-                && !modifiers.control
-                && !modifiers.alt
-                && !modifiers.shift
-                && !modifiers.platform
-            {
-                window.toggle_fullscreen();
-                cx.stop_propagation();
+            let Some(view) = view.upgrade() else {
                 return;
-            }
-
-            if modifiers.control && modifiers.shift && key.eq_ignore_ascii_case("t") {
-                if let Some(view) = view.upgrade() {
-                    view.update(cx, |zzy, cx| {
-                        zzy.add_terminal_tab(window, cx);
-                        zzy.focus_selected(window, cx);
-                    });
+            };
+            let handled = view.update(cx, |zzy, cx| {
+                match keybinds::lookup(&zzy.settings.keybinds, &event.keystroke) {
+                    Some(Action::NewTab) => zzy.add_terminal_tab(window, cx),
+                    Some(Action::CloseTab) => zzy.close_tab(zzy.selected_index, cx),
+                    Some(Action::Settings) => zzy.ensure_settings_tab(window, cx),
+                    Some(Action::Fullscreen) => {
+                        window.toggle_fullscreen();
+                        return true;
+                    }
+                    _ => return false,
                 }
+                zzy.focus_selected(window, cx);
+                true
+            });
+            if handled {
                 cx.stop_propagation();
             }
         }));
