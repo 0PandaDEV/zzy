@@ -1,4 +1,5 @@
 mod context;
+mod hyperlink;
 mod input;
 mod mouse;
 mod pty;
@@ -69,6 +70,12 @@ pub struct TerminalView {
     last_bell: Option<Instant>,
     /// The visual bell is shown until this instant.
     flash_until: Option<Instant>,
+    /// Where the pointer is over the terminal, for the link preview.
+    hover_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// The link under the pointer, re-read from the grid on every frame.
+    hovered_link: Option<alacritty_terminal::term::cell::Hyperlink>,
+    /// The link under the last right click, for the context menu.
+    context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
 }
 
 #[derive(Clone)]
@@ -221,6 +228,9 @@ impl TerminalView {
             process_context: ProcessContext::Normal,
             last_bell: None,
             flash_until: None,
+            hover_position: None,
+            hovered_link: None,
+            context_link: None,
         };
 
         view.install_tab_passthrough(cx);
@@ -644,6 +654,7 @@ mod tests {
                 0.0,
                 start,
                 start + term.grid().screen_lines(),
+                None,
             );
             let text = |line: &Vec<CellRender>| {
                 line.iter()

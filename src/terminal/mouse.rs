@@ -33,6 +33,25 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Links come first, even when the program captures the mouse: a right
+        // click notes the link for the context menu, Ctrl+click opens it.
+        self.context_link = None;
+        if event.button == MouseButton::Right {
+            self.context_link = self.link_at(event.position);
+        }
+        if event.button == MouseButton::Left && event.modifiers.secondary(cx) {
+            if let Some(link) = self.link_at(event.position) {
+                // The second click of a double click doesn't open it again.
+                if event.click_count <= 1 {
+                    Self::open_link(&link, cx);
+                }
+                window.focus(&self.focus_handle, cx);
+                // Neither a selection nor a click reported to the program.
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         let Some(code) = button_code(event.button) else {
             return;
         };
@@ -79,6 +98,7 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_link_hover(Some(event.position), cx);
         // A reported button released outside the terminal: report the release
         // now, so the program doesn't keep dragging.
         if let Some(button) = self.mouse_button_down {

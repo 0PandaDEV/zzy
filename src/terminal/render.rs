@@ -1,3 +1,4 @@
+use super::hyperlink::openable_url;
 use super::{
     input::selection_columns, viewport_start, BufferSnapshot, TerminalEventProxy, TerminalView,
 };
@@ -7,7 +8,7 @@ use crate::theme::ThemeChoice;
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line},
-    term::cell::Flags,
+    term::cell::{Flags, Hyperlink},
     term::Term,
     vte::ansi,
 };
@@ -19,8 +20,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, Context, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, relative, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Keystroke, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 pub const DEFAULT_COLS: usize = 80;
@@ -43,6 +44,8 @@ impl TerminalView {
         min_contrast: f32,
         start_line: usize,
         end_line: usize,
+        // The link under the pointer: its cells are underlined.
+        hovered_link: Option<&Hyperlink>,
     ) -> BufferSnapshot {
         let content = term.renderable_content();
         let palette =
@@ -72,7 +75,10 @@ impl TerminalView {
                 let is_cursor = cursor.point.line == grid_line
                     && cursor.point.column == Column(col_idx)
                     && cursor.shape != ansi::CursorShape::Hidden;
-                let style = cell.flags & TEXT_STYLE;
+                let mut style = cell.flags & TEXT_STYLE;
+                if hovered_link.is_some() && cell.hyperlink().as_ref() == hovered_link {
+                    style |= Flags::UNDERLINE;
+                }
                 if is_cursor {
                     cursor_position = Some(super::CellPosition {
                         line: line_idx,
@@ -128,8 +134,13 @@ impl Render for TerminalView {
 
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
-        let (buffer, selection, history) = {
+        let (buffer, selection, history, hovered_link) = {
             let term = self.term.lock();
+            // The link under the pointer, as the grid holds it now: output,
+            // scrolling or a resize may have changed it since the pointer moved.
+            let hovered_link = self
+                .hover_position
+                .and_then(|position| self.link_in(&term, position));
             // The visible screen, starting at alacritty's display offset.
             let start = viewport_start(&term);
             let buffer = Self::buffer_segments_for_term(
@@ -139,6 +150,7 @@ impl Render for TerminalView {
                 self.settings.minimum_contrast,
                 start,
                 start + term.grid().screen_lines(),
+                hovered_link.as_ref(),
             );
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
             let grid = term.grid();
@@ -146,8 +158,10 @@ impl Render for TerminalView {
                 buffer,
                 selection,
                 grid.total_lines().saturating_sub(grid.screen_lines()),
+                hovered_link,
             )
         };
+        self.hovered_link = hovered_link.clone();
         let palette = buffer.palette;
         let cursor_shape = buffer.cursor_shape;
         let block_cursor = matches!(
@@ -262,7 +276,19 @@ impl Render for TerminalView {
             .text_size(px(self.font_size))
             .line_height(px(cell_height))
             .whitespace_nowrap()
-            .cursor_text()
+            // A link under the pointer can be opened (Ctrl+click).
+            .map(|this| {
+                if hovered_link.is_some() {
+                    this.cursor_pointer()
+                } else {
+                    this.cursor_text()
+                }
+            })
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !*hovered {
+                    view.update_link_hover(None, cx);
+                }
+            }))
             // Wheel: mouse reporting, alternate scroll, zoom, or scrollback.
             .on_scroll(cx.listener(Self::handle_scroll))
             // Inside the container so mouse reporting runs before selection
@@ -300,6 +326,7 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .child(content)
             .children(self.render_scrollbar(cx))
+            .children(self.render_link_preview(hovered_link.as_ref(), cx))
             .when(self.bell_flash_visible(), |this| {
                 this.child(
                     div()
@@ -309,63 +336,166 @@ impl Render for TerminalView {
                 )
             })
             .context_menu(move |menu, _window, cx| {
-                let (focus_handle, has_selection) = {
+                let (focus_handle, has_selection, link) = {
                     let view = view.read(cx);
-                    (view.focus_handle.clone(), view.has_selection())
+                    (
+                        view.focus_handle.clone(),
+                        view.has_selection(),
+                        view.context_link.clone(),
+                    )
                 };
                 let can_paste = cx
                     .read_from_clipboard()
                     .and_then(|item| item.text())
                     .is_some();
+                let entry =
+                    |label, keys, enabled, action| menu_entry(&view, label, keys, enabled, action);
 
-                type MenuAction = fn(&mut TerminalView, &mut Context<TerminalView>);
-                let items: [(&'static str, &'static str, bool, MenuAction); 4] = [
-                    ("menu.copy", "ctrl-shift-c", has_selection, |view, cx| {
+                let mut menu = menu.action_context(focus_handle);
+                // Right-clicked on a link: its actions first.
+                if let Some(link) = link {
+                    let can_open = openable_url(link.uri()).is_some();
+                    let copied = link.clone();
+                    menu = menu
+                        .item(entry(
+                            "menu.open_link",
+                            None,
+                            can_open,
+                            Box::new(move |_, cx| {
+                                TerminalView::open_link(&link, cx);
+                            }),
+                        ))
+                        .item(entry(
+                            "menu.copy_link",
+                            None,
+                            true,
+                            Box::new(move |_, cx| TerminalView::copy_link(&copied, cx)),
+                        ))
+                        .separator();
+                }
+                menu.item(entry(
+                    "menu.copy",
+                    Some("ctrl-shift-c"),
+                    has_selection,
+                    Box::new(|view, cx| {
                         view.copy_selection_to_clipboard(cx);
                     }),
-                    ("menu.paste", "ctrl-shift-v", can_paste, |view, cx| {
+                ))
+                .item(entry(
+                    "menu.paste",
+                    Some("ctrl-shift-v"),
+                    can_paste,
+                    Box::new(|view, cx| {
                         view.paste_from_clipboard(cx);
                     }),
-                    ("menu.select_all", "ctrl-shift-a", true, |view, cx| {
+                ))
+                .item(entry(
+                    "menu.select_all",
+                    Some("ctrl-shift-a"),
+                    true,
+                    Box::new(|view, cx| {
                         if view.select_all() {
                             cx.notify();
                         }
                     }),
-                    (
-                        "menu.select_none",
-                        "ctrl-shift-d",
-                        has_selection,
-                        |view, cx| {
-                            if view.clear_selection() {
-                                cx.notify();
-                            }
-                        },
-                    ),
-                ];
-
-                items.into_iter().fold(
-                    menu.action_context(focus_handle),
-                    |menu, (label, keys, enabled, action)| {
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(crate::i18n::tr(label))
-                                    .children(Keystroke::parse(keys).ok().map(Kbd::new))
-                            })
-                            .on_click(move |_, _, cx| view.update(cx, action))
-                            .disabled(!enabled),
-                        )
-                    },
-                )
+                ))
+                .item(entry(
+                    "menu.select_none",
+                    Some("ctrl-shift-d"),
+                    has_selection,
+                    Box::new(|view, cx| {
+                        if view.clear_selection() {
+                            cx.notify();
+                        }
+                    }),
+                ))
             })
     }
 }
 
+type MenuAction = Box<dyn Fn(&mut TerminalView, &mut Context<TerminalView>)>;
+
+/// A context menu entry: its translated label, its shortcut if any, and
+/// what it does to the terminal.
+fn menu_entry(
+    view: &Entity<TerminalView>,
+    label: &'static str,
+    keys: Option<&'static str>,
+    enabled: bool,
+    action: MenuAction,
+) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::element(move |_, _| {
+        h_flex()
+            .w_full()
+            .gap_4()
+            .items_center()
+            .justify_between()
+            .child(crate::i18n::tr(label))
+            .children(
+                keys.and_then(|keys| Keystroke::parse(keys).ok())
+                    .map(Kbd::new),
+            )
+    })
+    .on_click(move |_, _, cx| view.update(cx, |view, cx| action(view, cx)))
+    .disabled(!enabled)
+}
+
 impl TerminalView {
+    /// Where the link under the pointer leads, at the bottom of the terminal
+    /// like a browser's status bar, with how to open it. It moves to the
+    /// right when the pointer is near the bottom left, so it never covers
+    /// the link itself.
+    fn render_link_preview(
+        &self,
+        link: Option<&Hyperlink>,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let link = link?;
+        let bounds = self.last_bounds?;
+        let theme = cx.theme();
+        let near_bottom_left = self.hover_position.is_some_and(|position| {
+            position.x < bounds.center().x
+                && position.y > bounds.bottom() - px(3. * self.cell_height)
+        });
+        let hint = openable_url(link.uri()).map(|_| {
+            let key = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            rust_i18n::t!("link.open_hint", key = key).to_string()
+        });
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_0()
+                .map(|this| {
+                    if near_bottom_left {
+                        this.right_0()
+                    } else {
+                        this.left_0()
+                    }
+                })
+                .max_w(relative(0.8))
+                .gap_2()
+                .px_2()
+                .py(px(2.))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.popover_foreground)
+                .text_sm()
+                .child(div().min_w_0().truncate().child(link.uri().to_string()))
+                .children(hint.map(|hint| {
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(hint)
+                })),
+        )
+    }
+
     /// A thumb showing where the viewport is in the scrollback (display only).
     fn render_scrollbar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let viewport_height: f32 = self.last_bounds?.size.height.into();
@@ -429,6 +559,7 @@ mod tests {
             0.0,
             0,
             1,
+            None,
         );
         let line = snapshot
             .segments_by_line
@@ -462,6 +593,7 @@ mod tests {
             0.0,
             0,
             1,
+            None,
         );
         let runs: Vec<(usize, usize, &str)> = snapshot.segments_by_line[0]
             .iter()
@@ -507,6 +639,7 @@ mod tests {
             0.0,
             0,
             lines,
+            None,
         );
         let snapshot_elapsed = snapshot_started.elapsed();
 
@@ -520,6 +653,7 @@ mod tests {
             0.0,
             range_start,
             lines,
+            None,
         );
         let range_snapshot_elapsed = range_snapshot_started.elapsed();
 

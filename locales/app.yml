@@ -214,3 +214,12 @@ menu.select_all:
 menu.select_none:
   en: Select None
   ja: 選択を解除
+menu.open_link:
+  en: Open Link
+  ja: リンクを開く
+menu.copy_link:
+  en: Copy Link Address
+  ja: リンクのアドレスをコピー
+link.open_hint:
+  en: "%{key}+click to open"
+  ja: "%{key}+クリックで開く"

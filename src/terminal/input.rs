@@ -200,17 +200,27 @@ impl TerminalView {
     /// The visible cell under `position` (row 0 = top of the screen), and which
     /// half of the cell it is in.
     pub(crate) fn cell_at(&self, position: Point<Pixels>) -> Option<(CellPosition, Side)> {
-        let bounds = self.last_bounds?;
         let term = self.term.lock();
         let grid = term.grid();
-        let columns = grid.columns();
-        if columns == 0 || self.cell_width <= 0.0 || self.cell_height <= 0.0 {
+        self.cell_in(position, grid.columns(), grid.screen_lines())
+    }
+
+    /// `cell_at` for a screen of `columns` by `lines`, for callers that
+    /// already hold the terminal's lock.
+    pub(crate) fn cell_in(
+        &self,
+        position: Point<Pixels>,
+        columns: usize,
+        lines: usize,
+    ) -> Option<(CellPosition, Side)> {
+        let bounds = self.last_bounds?;
+        if columns == 0 || lines == 0 || self.cell_width <= 0.0 || self.cell_height <= 0.0 {
             return None;
         }
         let rel_x: f32 = (position.x - bounds.origin.x).into();
         let rel_y: f32 = (position.y - bounds.origin.y).into();
         let max_col = columns.saturating_sub(1) as isize;
-        let max_row = grid.screen_lines().saturating_sub(1) as isize;
+        let max_row = lines.saturating_sub(1) as isize;
         let column = ((rel_x / self.cell_width).floor() as isize).clamp(0, max_col) as usize;
         let line = ((rel_y / self.cell_height).floor() as isize).clamp(0, max_row) as usize;
         let side = if rel_x - column as f32 * self.cell_width > self.cell_width / 2.0 {
@@ -225,8 +235,11 @@ impl TerminalView {
     /// negative), accounting for the scrollback display offset.
     fn grid_point(&self, position: Point<Pixels>) -> Option<(AlacPoint, Side)> {
         let (cell, side) = self.cell_at(position)?;
-        let line = Line(cell.line as i32 - self.term.lock().grid().display_offset() as i32);
-        Some((AlacPoint::new(line, Column(cell.column)), side))
+        let display_offset = self.term.lock().grid().display_offset();
+        Some((
+            super::hyperlink::viewport_to_grid(cell, display_offset),
+            side,
+        ))
     }
 
     pub(crate) fn selected_text(&self) -> Option<String> {
