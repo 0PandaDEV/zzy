@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use settings::{AppSettings, NewTabDirectory, SettingsView};
+use settings::{AppSettings, DecorationsSetting, NewTabDirectory, SettingsView};
 use terminal::{TerminalBell, TerminalExited, TerminalView};
 use theme::ThemeChoice;
 
@@ -213,6 +213,9 @@ impl Zzy {
             || settings.zen_mode != self.settings.zen_mode;
         if theme_changed {
             apply_app_theme(settings.theme(self.system_dark), &settings, cx);
+        }
+        if settings.window_decorations != self.settings.window_decorations {
+            window.request_decorations(requested_decorations(&settings));
         }
         if settings.language != self.settings.language {
             i18n::apply(settings.language);
@@ -687,6 +690,17 @@ fn background_appearance(settings: &AppSettings) -> WindowBackgroundAppearance {
     }
 }
 
+fn requested_decorations(settings: &AppSettings) -> WindowDecorations {
+    let follow = settings.window_decorations == DecorationsSetting::Auto
+        && cfg!(any(target_os = "linux", target_os = "freebsd"))
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
+    if follow {
+        WindowDecorations::Server
+    } else {
+        WindowDecorations::Client
+    }
+}
+
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
@@ -714,7 +728,7 @@ fn main() {
                 ..TitleBar::title_bar_options()
             }),
             app_id: Some("zzy".into()),
-            window_decorations: Some(WindowDecorations::Client),
+            window_decorations: Some(requested_decorations(&settings)),
             window_background: background_appearance(&settings),
             window_bounds: Some(if window_state.maximized {
                 WindowBounds::Maximized(restore_bounds)

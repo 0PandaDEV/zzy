@@ -86,6 +86,14 @@ pub struct AppSettings {
     /// color, 256-color 16..) and box-drawing/Powerline characters; not yet here.
     pub minimum_contrast: f32,
     pub zen_mode: bool,
+    pub window_decorations: DecorationsSetting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecorationsSetting {
+    Auto,
+    Client,
 }
 
 impl Default for AppSettings {
@@ -121,6 +129,7 @@ impl Default for AppSettings {
             window_radius: 0.0,
             minimum_contrast: 45.0,
             zen_mode: false,
+            window_decorations: DecorationsSetting::Auto,
         }
     }
 }
@@ -348,6 +357,15 @@ const LIGHT_THEMES: Choices<ThemeChoice> = &[
         ThemeChoice::KanagawaLotus,
         "kanagawa-lotus",
         Label::Name("Kanagawa Lotus"),
+    ),
+];
+
+const DECORATIONS: Choices<DecorationsSetting> = &[
+    (DecorationsSetting::Auto, "auto", Label::Key("choice.auto")),
+    (
+        DecorationsSetting::Client,
+        "client",
+        Label::Key("choice.client_decorations"),
     ),
 ];
 
@@ -1114,6 +1132,15 @@ impl Render for SettingsView {
                             .title(tr("settings.group.layout"))
                             .items(vec![
                                 SettingItem::new(tr("settings.zen_mode"), zen_mode),
+                                SettingItem::new(
+                                    tr("settings.window_decorations"),
+                                    dropdown(
+                                        &view,
+                                        DECORATIONS,
+                                        |s| s.window_decorations,
+                                        |s, v| s.window_decorations = v,
+                                    ),
+                                ),
                                 SettingItem::new(tr("settings.padding"), padding),
                                 SettingItem::new(tr("settings.line_height"), line_height),
                                 SettingItem::new(
