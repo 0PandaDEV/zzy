@@ -22,9 +22,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, fill, font, point, px, relative, size, Bounds, Context, Entity,
+    canvas, div, fill, font, point, px, relative, size, Bounds, Context, DispatchPhase, Entity,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, ParentElement, Render, SharedString,
+    MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle,
     Window,
 };
@@ -385,9 +385,6 @@ impl Render for TerminalView {
             // Inside the container so mouse reporting runs before selection
             // and the context menu, which it suppresses while active.
             .on_any_mouse_down(cx.listener(Self::report_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::report_mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::report_mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::report_mouse_up))
             .on_mouse_move(cx.listener(Self::report_mouse_move))
             .child(
                 canvas(
@@ -397,7 +394,10 @@ impl Render for TerminalView {
                             view.update(cx, |view, cx| view.record_bounds(bounds, cx));
                         }
                     },
-                    |_, _, _, _| {},
+                    {
+                        let view = view.clone();
+                        move |_, _, window, _| follow_drags(view, window)
+                    },
                 )
                 .absolute()
                 .size_full(),
@@ -413,8 +413,6 @@ impl Render for TerminalView {
             .focusable()
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
-            .on_mouse_move(cx.listener(Self::handle_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .child(content)
             .children(self.render_scrollbar(cx))
             .children(self.render_link_preview(hovered_link.as_ref(), cx))
@@ -503,6 +501,86 @@ impl Render for TerminalView {
                     }),
                 ))
             })
+    }
+}
+
+fn follow_drags(view: Entity<TerminalView>, window: &mut Window) {
+    let moved = view.clone();
+    let exited = view.clone();
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            exited.update(cx, |view, _| view.handle_pointer_lost());
+        }
+    });
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture {
+            moved.update(cx, |view, cx| view.handle_drag_move(event, window, cx));
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture {
+            view.update(cx, |view, cx| {
+                view.report_mouse_up(event, window, cx);
+                view.handle_mouse_up(event, window, cx);
+            });
+        }
+    });
+}
+
+fn cell_clusters(text: &str, cells: usize) -> Vec<&str> {
+    let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| i).take(cells).collect();
+    starts.push(text.len());
+    starts.windows(2).map(|w| &text[w[0]..w[1]]).collect()
+}
+
+#[derive(Default)]
+struct RowPaint {
+    backgrounds: Vec<(usize, usize, Hsla)>,
+    texts: Vec<(usize, SharedString, f32, TextRun)>,
+    builtins: Vec<(usize, char, Hsla)>,
+}
+
+impl RowPaint {
+    fn into_element(self, cell_width: f32, cell_height: f32) -> impl IntoElement {
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let at = |column: usize| {
+                    point(bounds.left() + px(column as f32 * cell_width), bounds.top())
+                };
+                for &(column, cells, color) in &self.backgrounds {
+                    let end = at(column + cells).x;
+                    window.paint_quad(fill(
+                        Bounds::from_corners(at(column), point(end, bounds.bottom())),
+                        color,
+                    ));
+                }
+                for (column, text, font_size, run) in self.texts {
+                    let line = window.text_system().shape_line(
+                        text,
+                        px(font_size),
+                        &[run],
+                        Some(px(cell_width)),
+                    );
+                    let _ = line.paint(
+                        at(column),
+                        px(cell_height),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+                for &(column, c, color) in &self.builtins {
+                    let cell = Bounds::new(at(column), size(px(cell_width), px(cell_height)));
+                    glyphs::paint(c, cell, color, window);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 }
 

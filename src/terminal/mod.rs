@@ -61,6 +61,8 @@ pub struct TerminalView {
     metrics_scale: Option<f32>,
     /// The left button is held after starting a selection (drag extends it).
     is_selecting: bool,
+    drag_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    autoscroll: Option<gpui_kit::Task<()>>,
     /// Button (xterm code) reported as pressed to the program, if any.
     mouse_button_down: Option<u8>,
     last_mouse_cell: Option<CellPosition>,
@@ -231,6 +233,8 @@ impl TerminalView {
             cursor_visible: true,
             metrics_scale: None,
             is_selecting: false,
+            drag_position: None,
+            autoscroll: None,
             mouse_button_down: None,
             last_mouse_cell: None,
             scroll_lines_remainder: 0.0,
