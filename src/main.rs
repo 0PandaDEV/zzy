@@ -704,7 +704,24 @@ fn requested_decorations(settings: &AppSettings) -> WindowDecorations {
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+const LINEAR_TEXT_BLENDING: [(&str, &str); 2] = [
+    ("ZED_FONTS_GAMMA", "1.0"),
+    ("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST", "0"),
+];
+
+fn use_linear_text_blending() -> Vec<&'static str> {
+    LINEAR_TEXT_BLENDING
+        .into_iter()
+        .filter(|(name, _)| std::env::var_os(name).is_none())
+        .map(|(name, value)| {
+            std::env::set_var(name, value);
+            name
+        })
+        .collect()
+}
+
 fn main() {
+    let text_blending = use_linear_text_blending();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
 
     app.run(move |cx| {
@@ -741,6 +758,9 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
+                for name in text_blending {
+                    std::env::remove_var(name);
+                }
                 let view = cx.new(|cx| Zzy::new(settings, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             })?;
